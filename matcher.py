@@ -1,23 +1,48 @@
 from sentence_transformers import SentenceTransformer
-from sklearn.metrics.pairwise import cosine_similarity
 from data import candidates
+import chromadb
 
 #Loadin pre-trained model that converts text to numbers
 model = SentenceTransformer('all-MiniLM-L6-v2')
 
-#Embed all candidate profiles
-candidate_embeddings = model.encode([candidate["profile"] for candidate in candidates])
+#Initialize ChromaDB
+client = chromadb.Client()
+collection = client.get_or_create_collection(
+    name="candidates",
+    metadata={"hnsw:space": "cosine"})
 
-def match_candidates(job_description: str):
-    job_embeddings = model.encode([job_description])
-    scores = cosine_similarity(job_embeddings, candidate_embeddings)[0]
-     #Pair each candidate with their score and sort
-    ranked = sorted(zip(candidates, scores), key=lambda x: x[1], reverse=True)
+#Load candidates into ChromaDB once at startup
+def load_candidates():
+    #Check if already loaded
 
-    return [
-        {
-            "name": candidate["name"],
-            "score": round(float(score), 2)
-        }
-        for candidate, score in ranked
-    ]
+    profiles = [c["profile"] for c in candidates]
+    embeddings = model.encode(profiles).tolist()
+
+    collection.add(
+        ids=[c["id"] for c in candidates],
+        embeddings = embeddings,
+        metadatas = [{"name": c["name"], "profile": c["profile"]} for c in candidates]
+    )
+    print(f"Loaded {len(candidates)} candidates successfully")
+
+#Run at startup
+load_candidates()
+
+def match_candidates(job_description: str, top_k: int = 3):
+    job_embedding = model.encode([job_description]).tolist()[0]
+
+    #Query ChromaDB for most similar candidates
+    results = collection.query(
+        query_embeddings=[job_embedding],
+        n_results=top_k
+    )
+
+    matches = []
+
+    for i, metadata in enumerate(results["metadatas"][0]):
+        matches.append({
+            "name": metadata["name"],
+            "score": round(1-results["distances"][0][i], 2)
+        })
+    
+    return matches
